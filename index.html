@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipts</title>
+<meta name="theme-color" content="#1b4332">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root { color-scheme: light dark; }
+  * { -webkit-tap-highlight-color: transparent; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin: 0; background: #f6f7f5; color: #17221b; }
+  main { max-width: 560px; margin: 0 auto; padding: 16px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 8px 0; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .pill { font-size: .78rem; padding: 3px 10px; border-radius: 999px; background: #e6efe8; color: #1b4332; }
+  .pill.warn { background: #fff1d6; color: #7a4b00; }
+  .pill.err { background: #ffe0e0; color: #8a1c1c; }
+  section { margin-top: 18px; }
+  .card { background: #fff; border: 1px solid #dde3dd; border-radius: 14px; padding: 16px; }
+  button, .bigbtn { display: block; width: 100%; box-sizing: border-box; padding: 14px 16px; border-radius: 12px; font-size: 1.05rem; border: 0; text-align: center; cursor: pointer; }
+  .bigbtn { background: #1b4332; color: #fff; font-weight: 600; }
+  button.primary { background: #1b4332; color: #fff; }
+  button:disabled { opacity: .45; }
+  input[type=password] { width: 100%; box-sizing: border-box; padding: 12px; font-size: 1rem; border-radius: 10px; border: 1px solid #b9c6bd; }
+  ol { padding-left: 20px; font-size: .92rem; line-height: 1.5; }
+  a { color: #1b5e43; }
+  #prog { margin-top: 10px; font-size: .95rem; min-height: 1.3em; }
+  ul#results { list-style: none; padding: 0; margin: 10px 0 0; font-size: .85rem; color: #3a4a3f; }
+  ul#results li { padding: 2px 0; word-break: break-all; }
+  .ok { color: #1b4332; }
+  .bad { color: #a12626; }
+  code { font-size: .85em; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #101613; color: #e7efe9; }
+    .card { background: #18211c; border-color: #2b3a31; }
+    .pill { background: #22332a; color: #bfe0cc; }
+    a { color: #8fd3b0; }
+    input[type=password] { background: #101613; color: #e7efe9; border-color: #3a4c41; }
+    ul#results { color: #b9c9bd; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="row"><h1>Receipts</h1><span id="status" class="pill">checking&hellip;</span></div>
+
+  <section id="setup" class="card" hidden>
+    <h2 style="margin:0 0 6px;font-size:1.05rem">Connect to GitHub (one time)</h2>
+    <ol>
+      <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a></li>
+      <li>Token name: <b>receipts uploader</b>, expiration 30 days.</li>
+      <li>Repository access &rarr; Only select repositories &rarr; <b>receipts-inbox</b></li>
+      <li>Repository permissions &rarr; <b>Contents: Read and write</b> (nothing else needed).</li>
+      <li>Generate, copy the token (starts <code>github_pat_</code>) and paste it here:</li>
+    </ol>
+    <input id="token" type="password" placeholder="github_pat_&hellip;" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="save" class="primary" style="margin-top:10px">Save</button>
+    <p id="setmsg" style="font-size:.85rem;margin:8px 0 0"></p>
+  </section>
+
+  <section class="card">
+    <label class="bigbtn" for="files">Choose receipts</label>
+    <input id="files" type="file" accept="image/*" multiple hidden>
+    <p id="count" style="font-size:.92rem;margin:10px 0 0">No photos chosen yet.</p>
+    <button id="go" class="primary" style="margin-top:12px" disabled>Upload</button>
+    <div id="prog"></div>
+    <ul id="results"></ul>
+  </section>
+</main>
+<script>
+(function () {
+  var OWNER = 'Jefers', REPO = 'receipts-inbox', DIR = 'inbox';
+  var API = 'https://api.github.com';
+  var $ = function (id) { return document.getElementById(id); };
+  var token = localStorage.getItem('receipts_token') || '';
+  var chosen = [];
+  var busy = false;
+
+  function setStatus(text, cls) {
+    var el = $('status');
+    el.textContent = text;
+    el.className = 'pill' + (cls ? ' ' + cls : '');
+  }
+
+  function authHeaders(extra) {
+    var h = { 'Accept': 'application/vnd.github+json', 'Authorization': 'Bearer ' + token };
+    if (extra) for (var k in extra) h[k] = extra[k];
+    return h;
+  }
+
+  function api(path) {
+    return fetch(API + path, { headers: authHeaders() }).then(function (r) {
+      if (!r.ok) {
+        return r.text().then(function (t) {
+          var e = new Error(r.status + ' ' + t.slice(0, 180));
+          e.status = r.status;
+          throw e;
+        });
+      }
+      return r;
+    });
+  }
+
+  function checkToken() {
+    if (!token) { setStatus('not connected', 'warn'); $('setup').hidden = false; return Promise.resolve(false); }
+    return api('/repos/' + OWNER + '/' + REPO).then(function () {
+      setStatus('connected');
+      $('setup').hidden = true;
+      return true;
+    }).catch(function (e) {
+      setStatus('token problem', 'err');
+      $('setup').hidden = false;
+      $('setmsg').textContent = e.message || String(e);
+      return false;
+    });
+  }
+
+  $('save').onclick = function () {
+    var t = $('token').value.trim();
+    if (!t) return;
+    token = t;
+    localStorage.setItem('receipts_token', t);
+    checkToken().then(function (ok) { if (ok) $('token').value = ''; });
+  };
+
+  $('files').onchange = function (e) {
+    chosen = Array.prototype.slice.call(e.target.files || []).filter(function (f) {
+      return /^image\//.test(f.type) || /\.(jpe?g|png|heic|webp)$/i.test(f.name);
+    });
+    $('count').textContent = chosen.length
+      ? chosen.length + ' photo' + (chosen.length > 1 ? 's' : '') + ' chosen'
+      : 'No photos chosen yet.';
+    $('go').disabled = !chosen.length || busy;
+    $('results').innerHTML = '';
+    $('prog').textContent = '';
+  };
+
+  function toB64(file) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        var s = String(fr.result);
+        res(s.slice(s.indexOf(',') + 1));
+      };
+      fr.onerror = function () { rej(new Error('could not read file')); };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function safeName(n) {
+    n = String(n || '').replace(/[^\w.\-() ]+/g, '_').slice(0, 110);
+    return n || ('receipt-' + Date.now() + '.jpg');
+  }
+
+  function putFile(name, b64) {
+    var path = '/repos/' + OWNER + '/' + REPO + '/contents/' + DIR + '/' + encodeURIComponent(name);
+    return fetch(API + path, {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ message: 'receipt: ' + name, content: b64 })
+    });
+  }
+
+  function uploadOne(file) {
+    return toB64(file).then(function (b64) {
+      var name = safeName(file.name);
+      var attempt = 1;
+      function tryPut() {
+        return putFile(name, b64).then(function (r) {
+          if (r.ok) return name;
+          return r.text().then(function (t) {
+            if (r.status === 422 && /sha/i.test(t) && attempt < 5) {
+              attempt++;
+              var dot = name.lastIndexOf('.');
+              var base = dot > 0 ? name.slice(0, dot) : name;
+              var ext = dot > 0 ? name.slice(dot) : '';
+              name = base + '-' + attempt + ext;
+              return tryPut();
+            }
+            throw new Error(r.status + ' ' + t.slice(0, 160));
+          });
+        });
+      }
+      return tryPut();
+    });
+  }
+
+  $('go').onclick = function () {
+    if (busy || !chosen.length) return;
+    busy = true;
+    $('go').disabled = true;
+    checkToken().then(function (ok) {
+      if (!ok) { busy = false; $('go').disabled = false; return; }
+      var list = $('results');
+      list.innerHTML = '';
+      var done = 0, fails = 0;
+      var chain = Promise.resolve();
+      chosen.forEach(function (f, i) {
+        chain = chain.then(function () {
+          $('prog').textContent = 'Uploading ' + (i + 1) + ' of ' + chosen.length + ' \u2014 ' + f.name;
+          return uploadOne(f).then(function (name) {
+            done++;
+            var li = document.createElement('li');
+            li.className = 'ok';
+            li.textContent = '\u2713 ' + name;
+            list.appendChild(li);
+          }).catch(function (err) {
+            fails++;
+            var li = document.createElement('li');
+            li.className = 'bad';
+            li.textContent = '\u2717 ' + f.name + ' \u2014 ' + (err.message || err);
+            list.appendChild(li);
+          });
+        });
+      });
+      chain.then(function () {
+        $('prog').textContent = fails
+          ? 'Done: ' + done + ' uploaded, ' + fails + ' failed.'
+          : 'Done: ' + done + ' uploaded \u2014 you can close this.';
+        busy = false;
+        $('go').disabled = false;
+      });
+    });
+  };
+
+  checkToken();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+})();
+</script>
+</body>
+</html>
